@@ -1,12 +1,17 @@
 import React, { useState } from "react";
-import { ShoppingBag, Search, Menu, X } from "lucide-react";
+import { ShoppingBag, Search, Menu, X, Store } from "lucide-react";
 
-export default function Navbar({ bagCount, onOpenBag, onOpenOrderLookup }) {
+export default function Navbar({ bagCount, isSeller, onOpenBag, onOpenOrderLookup, onOpenAdmin }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const handleTrackOrder = () => {
     setMobileMenuOpen(false);
     onOpenOrderLookup();
+  };
+
+  const handleOpenAdmin = () => {
+    setMobileMenuOpen(false);
+    onOpenAdmin();
   };
 
   return (
@@ -45,6 +50,12 @@ export default function Navbar({ bagCount, onOpenBag, onOpenOrderLookup }) {
               Track Order
             </span>
           </button>
+          {isSeller && (
+            <button type="button" className="nav-link nav-admin-pill" onClick={onOpenAdmin}>
+              <Store size={13} />
+              <span>Seller Studio</span>
+            </button>
+          )}
         </nav>
 
         <button type="button" className="bag-button" onClick={onOpenBag} aria-label="Open Shopping Bag">
@@ -76,6 +87,12 @@ export default function Navbar({ bagCount, onOpenBag, onOpenOrderLookup }) {
             <span>Track Existing Order</span>
             <Search size={15} />
           </button>
+          {isSeller && (
+            <button type="button" className="mobile-nav-link" onClick={handleOpenAdmin}>
+              <span>Seller Studio (Upload Shirts)</span>
+              <Store size={15} />
+            </button>
+          )}
         </nav>
       )}
     </header>

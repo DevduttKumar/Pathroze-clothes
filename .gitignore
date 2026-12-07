@@ -5,6 +5,7 @@ __pycache__/
 .pytest_cache/
 backend/.venv/
 backend/pathroze.db
+backend/uploads/
 *.log
 
 # Node / Vite

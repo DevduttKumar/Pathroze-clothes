@@ -1,34 +1,73 @@
-"""FastAPI application for Pathroze Clothes — exclusive shirt-only storefront API."""
+"""FastAPI application for Pathroze Clothes — exclusive shirt-only storefront & seller admin API."""
 
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import re
 import secrets
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from .database import Base, SessionLocal, engine, get_db
-from .models import NewsletterSubscriber, Order, OrderItem, Shirt, ShirtVariant
+from .models import NewsletterSubscriber, Order, OrderItem, Seller, SellerSession, Shirt, ShirtVariant
 from .schemas import (
+    AdminOrderStatusUpdate,
+    AdminOverviewOut,
+    AdminShirtUpsert,
     CatalogFiltersOut,
     NewsletterCreate,
     NewsletterOut,
     OrderCreate,
     OrderOut,
+    SellerLoginIn,
+    SellerMeOut,
+    SellerPasswordChangeIn,
+    SellerSessionOut,
     ShirtOut,
     VALID_SIZES,
 )
+from .security import hash_password, hash_token, verify_password
 from .seed import seed_database
 
 FREE_SHIPPING_THRESHOLD_CENTS = 400000  # ₹4,000.00 (in paise)
 STANDARD_SHIPPING_CENTS = 19900         # ₹199.00 (in paise)
 
+BASE_DIR = Path(__file__).resolve().parent
+UPLOADS_ROOT = BASE_DIR / "uploads"
+SHIRT_UPLOADS_DIR = UPLOADS_ROOT / "shirts"
+SHIRT_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+MAX_IMAGE_BYTES = 8 * 1024 * 1024  # 8 MB
+
+
+def _slugify(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+    return slug or f"shirt-{secrets.token_hex(3)}"
+
+
+def _unique_slug(db: Session, base_name: str, ignore_shirt_id: Optional[int] = None) -> str:
+    candidate = _slugify(base_name)
+    counter = 2
+    while True:
+        stmt = select(Shirt.id).where(Shirt.slug == candidate)
+        if ignore_shirt_id is not None:
+            stmt = stmt.where(Shirt.id != ignore_shirt_id)
+        if db.scalar(stmt) is None:
+            return candidate
+        candidate = f"{_slugify(base_name)}-{counter}"
+        counter += 1
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Ensure SQL tables exist and seed initial Pathroze shirts on startup."""
+    SHIRT_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         seed_database(db)
@@ -38,7 +77,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Pathroze Clothes API",
     description="Backend API and SQL inventory engine for Pathroze Clothes — engineered exclusively for shirts.",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -54,6 +93,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.mount("/api/uploads", StaticFiles(directory=str(UPLOADS_ROOT)), name="uploads")
 
 
 @app.get("/api/health")
@@ -253,3 +294,314 @@ def subscribe_newsletter(payload: NewsletterCreate, db: Session = Depends(get_db
         email=subscriber.email,
         message="Welcome to the Pathroze atelier list. You will hear first when new shirt runs drop.",
     )
+
+
+# ---------------------------------------------------------------------------
+# Seller Authentication & Protected Admin Endpoints
+# ---------------------------------------------------------------------------
+
+SESSION_TTL_DAYS = 7
+
+
+def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
+    if not authorization:
+        return None
+    parts = authorization.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    return parts[1].strip() or None
+
+
+def require_seller(
+    authorization: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+) -> Seller:
+    """Validate Bearer session token and return the authenticated Seller."""
+    raw_token = _extract_bearer_token(authorization)
+    if not raw_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Seller sign-in required.",
+        )
+
+    session_row = db.scalar(
+        select(SellerSession)
+        .options(selectinload(SellerSession.seller))
+        .where(SellerSession.token_hash == hash_token(raw_token))
+    )
+    if session_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired seller session.",
+        )
+
+    expires_at = session_row.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at <= datetime.now(timezone.utc):
+        db.delete(session_row)
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Seller session expired. Please sign in again.",
+        )
+
+    return session_row.seller
+
+
+@app.post("/api/seller/login", response_model=SellerSessionOut)
+def seller_login(payload: SellerLoginIn, db: Session = Depends(get_db)):
+    """Authenticate a seller using Seller ID and password."""
+    seller = db.scalar(select(Seller).where(Seller.seller_id == payload.seller_id))
+    if seller is None or not verify_password(payload.password, seller.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect Seller ID or password.",
+        )
+
+    raw_token = secrets.token_urlsafe(32)
+    session_row = SellerSession(
+        seller_pk=seller.id,
+        token_hash=hash_token(raw_token),
+        expires_at=datetime.now(timezone.utc) + timedelta(days=SESSION_TTL_DAYS),
+    )
+    db.add(session_row)
+    db.commit()
+
+    return SellerSessionOut(
+        token=raw_token,
+        seller_id=seller.seller_id,
+        display_name=seller.display_name,
+    )
+
+
+@app.get("/api/seller/me", response_model=SellerMeOut)
+def seller_me(seller: Seller = Depends(require_seller)):
+    """Return the currently signed-in seller profile."""
+    return SellerMeOut(seller_id=seller.seller_id, display_name=seller.display_name)
+
+
+@app.post("/api/seller/logout")
+def seller_logout(
+    authorization: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    """Revoke the current seller session token."""
+    raw_token = _extract_bearer_token(authorization)
+    if raw_token:
+        session_row = db.scalar(
+            select(SellerSession).where(SellerSession.token_hash == hash_token(raw_token))
+        )
+        if session_row is not None:
+            db.delete(session_row)
+            db.commit()
+    return {"logged_out": True}
+
+
+@app.post("/api/seller/change-password")
+def seller_change_password(
+    payload: SellerPasswordChangeIn,
+    seller: Seller = Depends(require_seller),
+    db: Session = Depends(get_db),
+):
+    """Allow the signed-in seller to update their password."""
+    if not verify_password(payload.current_password, seller.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+    seller.password_hash = hash_password(payload.new_password)
+    db.commit()
+    return {"message": "Seller password updated successfully."}
+
+
+@app.post("/api/admin/upload-image", status_code=status.HTTP_201_CREATED)
+async def upload_shirt_image(
+    file: UploadFile = File(...),
+    _seller: Seller = Depends(require_seller),
+):
+    """Upload a shirt photo from the seller's device and return its public URL."""
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in ALLOWED_IMAGE_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please upload a JPG, PNG, or WEBP shirt photo.",
+        )
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty.")
+    if len(content) > MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Image must be 8 MB or smaller.",
+        )
+
+    filename = f"shirt-{secrets.token_hex(6)}{suffix}"
+    target = SHIRT_UPLOADS_DIR / filename
+    target.write_bytes(content)
+    return {"image_url": f"/api/uploads/shirts/{filename}"}
+
+
+@app.get("/api/admin/overview", response_model=AdminOverviewOut)
+def get_admin_overview(
+    _seller: Seller = Depends(require_seller),
+    db: Session = Depends(get_db),
+):
+    """Return store metrics and recent customer orders for the seller dashboard."""
+    total_shirts = db.scalar(select(func.count(Shirt.id))) or 0
+    total_stock_units = db.scalar(select(func.coalesce(func.sum(ShirtVariant.stock_qty), 0))) or 0
+    low_stock_variants = (
+        db.scalar(
+            select(func.count(ShirtVariant.id)).where(
+                ShirtVariant.stock_qty > 0, ShirtVariant.stock_qty <= 4
+            )
+        )
+        or 0
+    )
+    total_orders = db.scalar(select(func.count(Order.id))) or 0
+    total_revenue_cents = (
+        db.scalar(
+            select(func.coalesce(func.sum(Order.total_cents), 0)).where(Order.status != "cancelled")
+        )
+        or 0
+    )
+    subscriber_count = db.scalar(select(func.count(NewsletterSubscriber.id))) or 0
+
+    recent_orders = list(
+        db.scalars(
+            select(Order).options(selectinload(Order.items)).order_by(Order.id.desc()).limit(30)
+        ).all()
+    )
+
+    return AdminOverviewOut(
+        total_shirts=total_shirts,
+        total_stock_units=total_stock_units,
+        low_stock_variants=low_stock_variants,
+        total_orders=total_orders,
+        total_revenue_cents=total_revenue_cents,
+        subscriber_count=subscriber_count,
+        recent_orders=recent_orders,
+    )
+
+
+@app.post("/api/admin/shirts", response_model=ShirtOut, status_code=status.HTTP_201_CREATED)
+def admin_create_shirt(
+    payload: AdminShirtUpsert,
+    _seller: Seller = Depends(require_seller),
+    db: Session = Depends(get_db),
+):
+    """Publish a new shirt and its XS-XXL stock variants to the SQL database."""
+    slug = _unique_slug(db, payload.name)
+    shirt = Shirt(
+        slug=slug,
+        name=payload.name,
+        subtitle=payload.subtitle,
+        description=payload.description,
+        price_cents=payload.price_rupees * 100,
+        fabric=payload.fabric,
+        fit=payload.fit,
+        collar_style=payload.collar_style,
+        color_name=payload.color_name,
+        color_hex=payload.color_hex,
+        category=payload.category,
+        image_url=payload.image_url,
+        is_featured=payload.is_featured,
+        badge=payload.badge,
+    )
+    db.add(shirt)
+    db.flush()
+
+    for size in VALID_SIZES:
+        qty = payload.stock.get(size, 0)
+        sku = f"PTR-{shirt.id:02d}-{size}"
+        shirt.variants.append(ShirtVariant(size=size, sku=sku, stock_qty=qty))
+
+    db.commit()
+    created = db.scalar(select(Shirt).options(selectinload(Shirt.variants)).where(Shirt.id == shirt.id))
+    return created
+
+
+@app.put("/api/admin/shirts/{shirt_id}", response_model=ShirtOut)
+def admin_update_shirt(
+    shirt_id: int,
+    payload: AdminShirtUpsert,
+    _seller: Seller = Depends(require_seller),
+    db: Session = Depends(get_db),
+):
+    """Update an existing shirt's details, INR price, photo, and per-size stock."""
+    shirt = db.scalar(select(Shirt).options(selectinload(Shirt.variants)).where(Shirt.id == shirt_id))
+    if shirt is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shirt not found.")
+
+    shirt.name = payload.name
+    shirt.subtitle = payload.subtitle
+    shirt.description = payload.description
+    shirt.price_cents = payload.price_rupees * 100
+    shirt.fabric = payload.fabric
+    shirt.fit = payload.fit
+    shirt.collar_style = payload.collar_style
+    shirt.color_name = payload.color_name
+    shirt.color_hex = payload.color_hex
+    shirt.category = payload.category
+    shirt.image_url = payload.image_url
+    shirt.is_featured = payload.is_featured
+    shirt.badge = payload.badge
+
+    existing_by_size = {v.size: v for v in shirt.variants}
+    for size in VALID_SIZES:
+        qty = payload.stock.get(size, existing_by_size.get(size).stock_qty if size in existing_by_size else 0)
+        if size in existing_by_size:
+            existing_by_size[size].stock_qty = qty
+        else:
+            shirt.variants.append(
+                ShirtVariant(size=size, sku=f"PTR-{shirt.id:02d}-{size}", stock_qty=qty)
+            )
+
+    db.commit()
+    updated = db.scalar(select(Shirt).options(selectinload(Shirt.variants)).where(Shirt.id == shirt.id))
+    return updated
+
+
+@app.delete("/api/admin/shirts/{shirt_id}")
+def admin_delete_shirt(
+    shirt_id: int,
+    _seller: Seller = Depends(require_seller),
+    db: Session = Depends(get_db),
+):
+    """Delete a shirt if it has no customer order history."""
+    shirt = db.scalar(select(Shirt).where(Shirt.id == shirt_id))
+    if shirt is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shirt not found.")
+
+    has_orders = db.scalar(select(OrderItem.id).where(OrderItem.shirt_id == shirt_id).limit(1))
+    if has_orders is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This shirt already appears in placed customer orders. Edit its stock to 0 instead of deleting.",
+        )
+
+    db.delete(shirt)
+    db.commit()
+    return {"deleted": True, "shirt_id": shirt_id}
+
+
+@app.patch("/api/admin/orders/{order_number}/status", response_model=OrderOut)
+def admin_update_order_status(
+    order_number: str,
+    payload: AdminOrderStatusUpdate,
+    _seller: Seller = Depends(require_seller),
+    db: Session = Depends(get_db),
+):
+    """Update a customer order's fulfillment status."""
+    cleaned = order_number.strip().upper()
+    order = db.scalar(
+        select(Order).options(selectinload(Order.items)).where(Order.order_number == cleaned)
+    )
+    if order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found.")
+
+    order.status = payload.status
+    db.commit()
+    db.refresh(order)
+    return order

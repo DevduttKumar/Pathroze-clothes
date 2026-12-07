@@ -1,9 +1,16 @@
-"""Seed the Pathroze Clothes SQL database with Indian-crafted shirts and INR pricing."""
+"""Seed the Pathroze Clothes SQL database with Indian-crafted shirts and default seller account."""
+
+import os
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import Shirt, ShirtVariant
+from .models import Seller, Shirt, ShirtVariant
+from .security import hash_password
+
+DEFAULT_SELLER_ID = os.getenv("PATHROZE_SELLER_ID", "pathroze-seller")
+DEFAULT_SELLER_NAME = os.getenv("PATHROZE_SELLER_NAME", "Pathroze Owner")
+DEFAULT_SELLER_PASSWORD = os.getenv("PATHROZE_SELLER_PASSWORD", "Pathroze@2026")
 
 SHIRTS_SEED = [
     {
@@ -112,7 +119,18 @@ SHIRTS_SEED = [
 
 
 def seed_database(db: Session) -> int:
-    """Populate the database if no shirts exist yet. Returns number of shirts created."""
+    """Populate initial shirts and default seller account if missing. Returns shirts created."""
+    existing_seller = db.scalar(select(Seller.id).limit(1))
+    if existing_seller is None:
+        db.add(
+            Seller(
+                seller_id=DEFAULT_SELLER_ID.strip().lower(),
+                display_name=DEFAULT_SELLER_NAME,
+                password_hash=hash_password(DEFAULT_SELLER_PASSWORD),
+            )
+        )
+        db.commit()
+
     existing = db.scalar(select(Shirt.id).limit(1))
     if existing is not None:
         return 0

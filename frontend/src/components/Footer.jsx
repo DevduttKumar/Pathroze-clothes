@@ -1,6 +1,6 @@
 import React from "react";
 
-export default function Footer({ onOpenOrderLookup }) {
+export default function Footer({ isSeller, onOpenOrderLookup, onOpenSellerPortal }) {
   return (
     <footer className="site-footer">
       <div className="container">
@@ -58,7 +58,23 @@ export default function Footer({ onOpenOrderLookup }) {
 
         <div className="footer-bottom">
           <span>© {new Date().getFullYear()} Pathroze Clothes India. All rights reserved.</span>
-          <span>Made in India · Shirts Only Atelier</span>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 16 }}>
+            <span>Made in India · Shirts Only Atelier</span>
+            <button
+              type="button"
+              onClick={onOpenSellerPortal}
+              style={{
+                background: "none",
+                border: "none",
+                padding: 0,
+                fontSize: 12,
+                color: "rgba(233, 228, 220, 0.52)",
+                textDecoration: "underline",
+              }}
+            >
+              {isSeller ? "Seller Studio" : "Seller Login"}
+            </button>
+          </div>
         </div>
       </div>
     </footer>

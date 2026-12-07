@@ -2,7 +2,7 @@
 
 import re
 from datetime import datetime
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -125,3 +125,98 @@ class NewsletterCreate(BaseModel):
 class NewsletterOut(BaseModel):
     email: str
     message: str
+
+
+SizeKey = Literal["XS", "S", "M", "L", "XL", "XXL"]
+
+
+class AdminShirtUpsert(BaseModel):
+    name: str = Field(..., min_length=2, max_length=160)
+    subtitle: str = Field(..., min_length=2, max_length=200)
+    description: str = Field(..., min_length=10, max_length=2000)
+    price_rupees: int = Field(..., ge=100, le=500000)
+    fabric: str = Field(..., min_length=2, max_length=120)
+    fit: str = Field(..., min_length=2, max_length=60)
+    collar_style: str = Field(..., min_length=2, max_length=80)
+    color_name: str = Field(..., min_length=2, max_length=60)
+    color_hex: str = Field(default="#1F2B3A", min_length=4, max_length=16)
+    category: str = Field(..., min_length=2, max_length=60)
+    image_url: str = Field(..., min_length=2, max_length=255)
+    is_featured: bool = True
+    badge: Optional[str] = Field(default=None, max_length=40)
+    stock: Dict[SizeKey, int] = Field(default_factory=dict)
+
+    @field_validator(
+        "name",
+        "subtitle",
+        "description",
+        "fabric",
+        "fit",
+        "collar_style",
+        "color_name",
+        "color_hex",
+        "category",
+        "image_url",
+    )
+    @classmethod
+    def clean_required_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("This field cannot be blank.")
+        return cleaned
+
+    @field_validator("badge")
+    @classmethod
+    def clean_badge(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("stock")
+    @classmethod
+    def validate_stock(cls, value: Dict[SizeKey, int]) -> Dict[SizeKey, int]:
+        for size, qty in value.items():
+            if qty < 0 or qty > 9999:
+                raise ValueError(f"Stock for {size} must be between 0 and 9999.")
+        return value
+
+
+class AdminOrderStatusUpdate(BaseModel):
+    status: Literal["confirmed", "packed", "shipped", "delivered", "cancelled"]
+
+
+class AdminOverviewOut(BaseModel):
+    total_shirts: int
+    total_stock_units: int
+    low_stock_variants: int
+    total_orders: int
+    total_revenue_cents: int
+    subscriber_count: int
+    recent_orders: List[OrderOut]
+
+
+class SellerLoginIn(BaseModel):
+    seller_id: str = Field(..., min_length=2, max_length=80)
+    password: str = Field(..., min_length=4, max_length=128)
+
+    @field_validator("seller_id")
+    @classmethod
+    def clean_seller_id(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class SellerMeOut(BaseModel):
+    seller_id: str
+    display_name: str
+
+
+class SellerSessionOut(BaseModel):
+    token: str
+    seller_id: str
+    display_name: str
+
+
+class SellerPasswordChangeIn(BaseModel):
+    current_password: str = Field(..., min_length=4, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=128)

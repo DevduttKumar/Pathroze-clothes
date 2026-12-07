@@ -128,3 +128,105 @@ def test_newsletter_subscription(client: TestClient):
     res2 = client.post("/api/newsletter", json={"email": "studio@pathroze.com"})
     assert res2.status_code == 201
     assert "already" in res2.json()["message"].lower()
+
+
+def test_seller_admin_requires_auth_and_allows_crud(client: TestClient):
+    # Guests cannot access Seller Studio endpoints
+    unauth_overview = client.get("/api/admin/overview")
+    assert unauth_overview.status_code == 401
+    unauth_create = client.post("/api/admin/shirts", json={})
+    assert unauth_create.status_code == 401
+
+    # Wrong password fails
+    bad_login = client.post(
+        "/api/seller/login",
+        json={"seller_id": "pathroze-seller", "password": "wrong-password"},
+    )
+    assert bad_login.status_code == 401
+
+    # Valid seller login returns bearer token
+    login = client.post(
+        "/api/seller/login",
+        json={"seller_id": "pathroze-seller", "password": "Pathroze@2026"},
+    )
+    assert login.status_code == 200
+    token = login.json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Upload a mock PNG shirt image
+    upload = client.post(
+        "/api/admin/upload-image",
+        headers=headers,
+        files={"file": ("lucknow-shirt.png", b"\x89PNG\r\n\x1a\nfakeimagedata", "image/png")},
+    )
+    assert upload.status_code == 201
+    image_url = upload.json()["image_url"]
+    assert image_url.startswith("/api/uploads/shirts/")
+
+    # Create a new shirt via seller admin
+    created = client.post(
+        "/api/admin/shirts",
+        headers=headers,
+        json={
+            "name": "No. 06 Lucknow Chikankari Poplin",
+            "subtitle": "Hand-embroidered cotton festive shirt",
+            "description": "Soft breathable cotton shirt featuring tonal Lucknowi embroidery.",
+            "price_rupees": 4199,
+            "fabric": "100% Pure Cotton",
+            "fit": "Relaxed",
+            "collar_style": "Mandarin Collar",
+            "color_name": "Chalk White",
+            "color_hex": "#F7F4ED",
+            "category": "Festive",
+            "image_url": image_url,
+            "is_featured": True,
+            "badge": "New Arrival",
+            "stock": {"XS": 4, "S": 8, "M": 10, "L": 10, "XL": 6, "XXL": 2},
+        },
+    )
+    assert created.status_code == 201
+    shirt = created.json()
+    assert shirt["price_cents"] == 419900
+    assert shirt["slug"] == "no-06-lucknow-chikankari-poplin"
+    assert len(shirt["variants"]) == 6
+
+    # Update price and stock
+    updated = client.put(
+        f"/api/admin/shirts/{shirt['id']}",
+        headers=headers,
+        json={
+            "name": "No. 06 Lucknow Chikankari Poplin",
+            "subtitle": "Hand-embroidered cotton festive shirt",
+            "description": "Soft breathable cotton shirt featuring tonal Lucknowi embroidery.",
+            "price_rupees": 3999,
+            "fabric": "100% Pure Cotton",
+            "fit": "Relaxed",
+            "collar_style": "Mandarin Collar",
+            "color_name": "Chalk White",
+            "color_hex": "#F7F4ED",
+            "category": "Festive",
+            "image_url": image_url,
+            "is_featured": True,
+            "badge": "Bestseller",
+            "stock": {"XS": 4, "S": 8, "M": 15, "L": 10, "XL": 6, "XXL": 2},
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["price_cents"] == 399900
+    m_stock = next(v for v in updated.json()["variants"] if v["size"] == "M")["stock_qty"]
+    assert m_stock == 15
+
+    # Overview stats reflect the new shirt
+    overview = client.get("/api/admin/overview", headers=headers)
+    assert overview.status_code == 200
+    assert overview.json()["total_shirts"] == 6
+
+    # Delete the newly added shirt (no orders yet)
+    deleted = client.delete(f"/api/admin/shirts/{shirt['id']}", headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+
+    # Logout invalidates token
+    logout = client.post("/api/seller/logout", headers=headers)
+    assert logout.status_code == 200
+    assert client.get("/api/admin/overview", headers=headers).status_code == 401

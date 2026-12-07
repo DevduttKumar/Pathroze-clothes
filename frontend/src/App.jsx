@@ -1,5 +1,13 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { fetchFilters, fetchShirts, formatPrice } from "./api";
+import {
+  fetchFilters,
+  fetchSellerMe,
+  fetchShirts,
+  formatPrice,
+  getSellerToken,
+  sellerLogout,
+  setSellerToken,
+} from "./api";
 import Navbar from "./components/Navbar";
 import Hero from "./components/Hero";
 import CatalogSection from "./components/CatalogSection";
@@ -8,6 +16,8 @@ import ShirtModal from "./components/ShirtModal";
 import CartDrawer from "./components/CartDrawer";
 import CheckoutModal from "./components/CheckoutModal";
 import OrderLookupModal from "./components/OrderLookupModal";
+import SellerLoginModal from "./components/SellerLoginModal";
+import AdminDashboard from "./components/AdminDashboard";
 import Footer from "./components/Footer";
 
 const INITIAL_FILTERS = {
@@ -17,6 +27,10 @@ const INITIAL_FILTERS = {
   search: "",
   sort: "featured",
 };
+
+function isSellerHash(hash) {
+  return hash === "#admin" || hash === "#seller";
+}
 
 export default function App() {
   const [shirts, setShirts] = useState([]);
@@ -29,6 +43,12 @@ export default function App() {
   const [bagOpen, setBagOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [lookupOpen, setLookupOpen] = useState(false);
+
+  const [seller, setSeller] = useState(null);
+  const [sellerAuthChecked, setSellerAuthChecked] = useState(() => !getSellerToken());
+  const [sellerLoginOpen, setSellerLoginOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+
   const [lastOrderNumber, setLastOrderNumber] = useState("");
   const [toast, setToast] = useState("");
 
@@ -68,10 +88,47 @@ export default function App() {
     }
   }, []);
 
+  const refreshCatalogAndFilters = useCallback(() => {
+    fetchFilters()
+      .then((meta) => setFiltersMeta(meta))
+      .catch(() => {});
+    loadShirts(activeFilters);
+  }, [activeFilters, loadShirts]);
+
   useEffect(() => {
     fetchFilters()
       .then((meta) => setFiltersMeta(meta))
-      .catch(() => { });
+      .catch(() => {});
+  }, []);
+
+  // Verify existing seller session if a token is stored
+  useEffect(() => {
+    const token = getSellerToken();
+    if (!token) {
+      setSellerAuthChecked(true);
+      if (isSellerHash(window.location.hash)) {
+        setSellerLoginOpen(true);
+      }
+      return;
+    }
+
+    fetchSellerMe()
+      .then((profile) => {
+        setSeller(profile);
+        if (isSellerHash(window.location.hash)) {
+          setAdminOpen(true);
+        }
+      })
+      .catch(() => {
+        setSellerToken("");
+        setSeller(null);
+        if (isSellerHash(window.location.hash)) {
+          setSellerLoginOpen(true);
+        }
+      })
+      .finally(() => {
+        setSellerAuthChecked(true);
+      });
   }, []);
 
   useEffect(() => {
@@ -146,16 +203,99 @@ export default function App() {
     loadShirts(activeFilters);
   };
 
+  const handleOpenShirt = useCallback((shirt) => {
+    setInspectedShirt(shirt);
+    if (window.location.hash !== `#shirt/${shirt.slug}`) {
+      window.history.pushState({ shirtSlug: shirt.slug }, "", `#shirt/${shirt.slug}`);
+    }
+  }, []);
+
+  const handleCloseShirt = useCallback(() => {
+    setInspectedShirt(null);
+    if (window.location.hash.startsWith("#shirt/")) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }, []);
+
+  const handleOpenSellerPortal = useCallback(() => {
+    if (seller) {
+      setAdminOpen(true);
+      if (window.location.hash !== "#admin") {
+        window.history.pushState({ admin: true }, "", "#admin");
+      }
+    } else {
+      setSellerLoginOpen(true);
+    }
+  }, [seller]);
+
+  const handleCloseAdmin = useCallback(() => {
+    setAdminOpen(false);
+    if (isSellerHash(window.location.hash)) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }, []);
+
+  const handleSellerLoginSuccess = useCallback((profile) => {
+    setSeller({ seller_id: profile.seller_id, display_name: profile.display_name });
+    setSellerLoginOpen(false);
+    setAdminOpen(true);
+    if (window.location.hash !== "#admin") {
+      window.history.pushState({ admin: true }, "", "#admin");
+    }
+    showToast(`Welcome back, ${profile.display_name}`);
+  }, [showToast]);
+
+  const handleSellerLogout = useCallback(async () => {
+    await sellerLogout();
+    setSeller(null);
+    setAdminOpen(false);
+    if (isSellerHash(window.location.hash)) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    showToast("Signed out of Seller Studio");
+  }, [showToast]);
+
+  const handleSellerAuthExpired = useCallback(() => {
+    setSellerToken("");
+    setSeller(null);
+    setAdminOpen(false);
+    setSellerLoginOpen(true);
+    showToast("Please sign in again to access Seller Studio");
+  }, [showToast]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (!window.location.hash.startsWith("#shirt/")) {
+        setInspectedShirt(null);
+      }
+      if (isSellerHash(window.location.hash)) {
+        if (seller) {
+          setAdminOpen(true);
+        } else if (sellerAuthChecked) {
+          setSellerLoginOpen(true);
+        }
+      } else {
+        setAdminOpen(false);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [seller, sellerAuthChecked]);
+
   const bagCount = bag.reduce((sum, item) => sum + item.quantity, 0);
   const bagSubtotalCents = bag.reduce((sum, item) => sum + item.priceCents * item.quantity, 0);
-  const anyModalOpen = Boolean(inspectedShirt || bagOpen || checkoutOpen || lookupOpen);
+  const anyModalOpen = Boolean(
+    inspectedShirt || bagOpen || checkoutOpen || lookupOpen || adminOpen || sellerLoginOpen
+  );
 
   return (
     <div className="app-shell">
       <Navbar
         bagCount={bagCount}
+        isSeller={Boolean(seller)}
         onOpenBag={() => setBagOpen(true)}
         onOpenOrderLookup={() => setLookupOpen(true)}
+        onOpenAdmin={handleOpenSellerPortal}
       />
 
       <main>
@@ -171,14 +311,18 @@ export default function App() {
           onChangeFilter={handleChangeFilter}
           loading={loading}
           error={error}
-          onInspectShirt={setInspectedShirt}
+          onInspectShirt={handleOpenShirt}
           onAddToBag={handleAddToBag}
         />
 
         <CraftSection />
       </main>
 
-      <Footer onOpenOrderLookup={() => setLookupOpen(true)} />
+      <Footer
+        isSeller={Boolean(seller)}
+        onOpenOrderLookup={() => setLookupOpen(true)}
+        onOpenSellerPortal={handleOpenSellerPortal}
+      />
 
       {bagCount > 0 && !anyModalOpen && (
         <div className="mobile-sticky-bag">
@@ -197,7 +341,9 @@ export default function App() {
 
       <ShirtModal
         shirt={inspectedShirt}
-        onClose={() => setInspectedShirt(null)}
+        bagCount={bagCount}
+        onOpenBag={() => setBagOpen(true)}
+        onClose={handleCloseShirt}
         onAddToBag={handleAddToBag}
       />
 
@@ -224,6 +370,26 @@ export default function App() {
         isOpen={lookupOpen}
         onClose={() => setLookupOpen(false)}
         lastOrderNumber={lastOrderNumber}
+      />
+
+      <SellerLoginModal
+        isOpen={sellerLoginOpen}
+        onClose={() => {
+          setSellerLoginOpen(false);
+          if (isSellerHash(window.location.hash)) {
+            window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          }
+        }}
+        onSuccess={handleSellerLoginSuccess}
+      />
+
+      <AdminDashboard
+        isOpen={adminOpen}
+        seller={seller}
+        onClose={handleCloseAdmin}
+        onCatalogUpdated={refreshCatalogAndFilters}
+        onLogout={handleSellerLogout}
+        onAuthExpired={handleSellerAuthExpired}
       />
 
       {toast && (
