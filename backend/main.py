@@ -14,12 +14,25 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from .database import Base, SessionLocal, engine, get_db
-from .models import NewsletterSubscriber, Order, OrderItem, Seller, SellerSession, Shirt, ShirtVariant
+from .models import (
+    Customer,
+    CustomerSession,
+    NewsletterSubscriber,
+    Order,
+    OrderItem,
+    Seller,
+    SellerSession,
+    Shirt,
+    ShirtVariant,
+)
 from .schemas import (
     AdminOrderStatusUpdate,
     AdminOverviewOut,
     AdminShirtUpsert,
+    AuthAccountOut,
+    AuthSessionOut,
     CatalogFiltersOut,
+    CustomerRegisterIn,
     NewsletterCreate,
     NewsletterOut,
     OrderCreate,
@@ -29,6 +42,7 @@ from .schemas import (
     SellerPasswordChangeIn,
     SellerSessionOut,
     ShirtOut,
+    UnifiedLoginIn,
     VALID_SIZES,
 )
 from .security import hash_password, hash_token, verify_password
@@ -312,6 +326,11 @@ def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
     return parts[1].strip() or None
 
 
+def _is_expired(expires_at: datetime) -> bool:
+    aware = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=timezone.utc)
+    return aware <= datetime.now(timezone.utc)
+
+
 def require_seller(
     authorization: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
@@ -335,10 +354,7 @@ def require_seller(
             detail="Invalid or expired seller session.",
         )
 
-    expires_at = session_row.expires_at
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    if expires_at <= datetime.now(timezone.utc):
+    if _is_expired(session_row.expires_at):
         db.delete(session_row)
         db.commit()
         raise HTTPException(
@@ -347,6 +363,228 @@ def require_seller(
         )
 
     return session_row.seller
+
+
+def require_customer(
+    authorization: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+) -> Customer:
+    """Validate Bearer session token and return the authenticated Customer."""
+    raw_token = _extract_bearer_token(authorization)
+    if not raw_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Customer sign-in required.",
+        )
+
+    session_row = db.scalar(
+        select(CustomerSession)
+        .options(selectinload(CustomerSession.customer))
+        .where(CustomerSession.token_hash == hash_token(raw_token))
+    )
+    if session_row is None or _is_expired(session_row.expires_at):
+        if session_row is not None:
+            db.delete(session_row)
+            db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired customer session.",
+        )
+
+    return session_row.customer
+
+
+@app.post("/api/auth/register", response_model=AuthSessionOut, status_code=status.HTTP_201_CREATED)
+def register_customer(payload: CustomerRegisterIn, db: Session = Depends(get_db)):
+    """Register a new customer account, guaranteeing ID does not collide with seller ID."""
+    seller_collision = db.scalar(
+        select(Seller.id).where(
+            (Seller.seller_id == payload.customer_id) | (Seller.seller_id == payload.email)
+        )
+    )
+    if seller_collision is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This ID is reserved and cannot be used for a customer account.",
+        )
+
+    existing_customer = db.scalar(
+        select(Customer.id).where(
+            (Customer.customer_id == payload.customer_id) | (Customer.email == payload.email)
+        )
+    )
+    if existing_customer is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this Customer ID or email already exists.",
+        )
+
+    customer = Customer(
+        customer_id=payload.customer_id,
+        full_name=payload.full_name,
+        email=payload.email,
+        password_hash=hash_password(payload.password),
+    )
+    db.add(customer)
+    db.flush()
+
+    raw_token = secrets.token_urlsafe(32)
+    db.add(
+        CustomerSession(
+            customer_pk=customer.id,
+            token_hash=hash_token(raw_token),
+            expires_at=datetime.now(timezone.utc) + timedelta(days=SESSION_TTL_DAYS),
+        )
+    )
+    db.commit()
+
+    return AuthSessionOut(
+        token=raw_token,
+        role="customer",
+        account_id=customer.customer_id,
+        display_name=customer.full_name,
+        email=customer.email,
+    )
+
+
+@app.post("/api/auth/login", response_model=AuthSessionOut)
+def unified_login(payload: UnifiedLoginIn, db: Session = Depends(get_db)):
+    """Authenticate either seller or customer on one login endpoint; role is determined by unique ID."""
+    # Check unique seller ID first
+    seller = db.scalar(select(Seller).where(Seller.seller_id == payload.identifier))
+    if seller is not None:
+        if not verify_password(payload.password, seller.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Incorrect ID or password.",
+            )
+        raw_token = secrets.token_urlsafe(32)
+        db.add(
+            SellerSession(
+                seller_pk=seller.id,
+                token_hash=hash_token(raw_token),
+                expires_at=datetime.now(timezone.utc) + timedelta(days=SESSION_TTL_DAYS),
+            )
+        )
+        db.commit()
+        return AuthSessionOut(
+            token=raw_token,
+            role="seller",
+            account_id=seller.seller_id,
+            display_name=seller.display_name,
+            email=None,
+        )
+
+    # Otherwise check customer by unique customer_id or email
+    customer = db.scalar(
+        select(Customer).where(
+            (Customer.customer_id == payload.identifier) | (Customer.email == payload.identifier)
+        )
+    )
+    if customer is None or not verify_password(payload.password, customer.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect ID or password.",
+        )
+
+    raw_token = secrets.token_urlsafe(32)
+    db.add(
+        CustomerSession(
+            customer_pk=customer.id,
+            token_hash=hash_token(raw_token),
+            expires_at=datetime.now(timezone.utc) + timedelta(days=SESSION_TTL_DAYS),
+        )
+    )
+    db.commit()
+    return AuthSessionOut(
+        token=raw_token,
+        role="customer",
+        account_id=customer.customer_id,
+        display_name=customer.full_name,
+        email=customer.email,
+    )
+
+
+@app.get("/api/auth/me", response_model=AuthAccountOut)
+def unified_me(
+    authorization: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    """Return the signed-in seller or customer profile from Bearer token."""
+    raw_token = _extract_bearer_token(authorization)
+    if not raw_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign-in required.")
+    token_hash = hash_token(raw_token)
+
+    seller_session = db.scalar(
+        select(SellerSession)
+        .options(selectinload(SellerSession.seller))
+        .where(SellerSession.token_hash == token_hash)
+    )
+    if seller_session is not None:
+        if _is_expired(seller_session.expires_at):
+            db.delete(seller_session)
+            db.commit()
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired.")
+        return AuthAccountOut(
+            role="seller",
+            account_id=seller_session.seller.seller_id,
+            display_name=seller_session.seller.display_name,
+            email=None,
+        )
+
+    cust_session = db.scalar(
+        select(CustomerSession)
+        .options(selectinload(CustomerSession.customer))
+        .where(CustomerSession.token_hash == token_hash)
+    )
+    if cust_session is not None:
+        if _is_expired(cust_session.expires_at):
+            db.delete(cust_session)
+            db.commit()
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired.")
+        return AuthAccountOut(
+            role="customer",
+            account_id=cust_session.customer.customer_id,
+            display_name=cust_session.customer.full_name,
+            email=cust_session.customer.email,
+        )
+
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session.")
+
+
+@app.post("/api/auth/logout")
+def unified_logout(
+    authorization: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    """Revoke either a seller or customer session token."""
+    raw_token = _extract_bearer_token(authorization)
+    if raw_token:
+        token_hash = hash_token(raw_token)
+        s_row = db.scalar(select(SellerSession).where(SellerSession.token_hash == token_hash))
+        if s_row is not None:
+            db.delete(s_row)
+        c_row = db.scalar(select(CustomerSession).where(CustomerSession.token_hash == token_hash))
+        if c_row is not None:
+            db.delete(c_row)
+        db.commit()
+    return {"logged_out": True}
+
+
+@app.get("/api/customer/orders", response_model=List[OrderOut])
+def get_customer_orders(
+    customer: Customer = Depends(require_customer),
+    db: Session = Depends(get_db),
+):
+    """Return all placed orders associated with the signed-in customer's email."""
+    stmt = (
+        select(Order)
+        .options(selectinload(Order.items))
+        .where(func.lower(Order.customer_email) == customer.email.lower())
+        .order_by(Order.id.desc())
+    )
+    return list(db.scalars(stmt).all())
 
 
 @app.post("/api/seller/login", response_model=SellerSessionOut)

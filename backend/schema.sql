@@ -85,9 +85,28 @@ CREATE TABLE IF NOT EXISTS seller_sessions (
     FOREIGN KEY (seller_pk) REFERENCES sellers(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id TEXT NOT NULL UNIQUE,
+    full_name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
+);
+
+CREATE TABLE IF NOT EXISTS customer_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_pk INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
+    FOREIGN KEY (customer_pk) REFERENCES customers(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_shirts_category ON shirts(category);
 CREATE INDEX IF NOT EXISTS idx_shirts_fit ON shirts(fit);
 CREATE INDEX IF NOT EXISTS idx_variants_shirt_id ON shirt_variants(shirt_id);
 CREATE INDEX IF NOT EXISTS idx_orders_number ON orders(order_number);
 CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);
 CREATE INDEX IF NOT EXISTS idx_seller_sessions_token ON seller_sessions(token_hash);
+CREATE INDEX IF NOT EXISTS idx_customer_sessions_token ON customer_sessions(token_hash);

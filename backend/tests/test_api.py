@@ -230,3 +230,54 @@ def test_seller_admin_requires_auth_and_allows_crud(client: TestClient):
     logout = client.post("/api/seller/logout", headers=headers)
     assert logout.status_code == 200
     assert client.get("/api/admin/overview", headers=headers).status_code == 401
+
+
+def test_unified_login_separates_customer_and_seller_by_unique_id(client: TestClient):
+    # Customer cannot register using the reserved Seller ID
+    reserved = client.post(
+        "/api/auth/register",
+        json={
+            "customer_id": "pathroze-seller",
+            "full_name": "Fake Seller",
+            "email": "fake@example.in",
+            "password": "Password123",
+        },
+    )
+    assert reserved.status_code == 409
+
+    # Customer registers their own unique ID
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "customer_id": "aarav_01",
+            "full_name": "Aarav Sharma",
+            "email": "aarav.sharma@example.in",
+            "password": "Password123",
+        },
+    )
+    assert reg.status_code == 201
+    cust_data = reg.json()
+    assert cust_data["role"] == "customer"
+    assert cust_data["account_id"] == "aarav_01"
+
+    # Customer logs in via unified /api/auth/login -> role is customer and blocked from /api/admin/*
+    cust_login = client.post(
+        "/api/auth/login",
+        json={"identifier": "aarav_01", "password": "Password123"},
+    )
+    assert cust_login.status_code == 200
+    assert cust_login.json()["role"] == "customer"
+    cust_headers = {"Authorization": f"Bearer {cust_login.json()['token']}"}
+    assert client.get("/api/admin/overview", headers=cust_headers).status_code == 401
+    assert client.get("/api/customer/orders", headers=cust_headers).status_code == 200
+
+    # Seller logs in via the exact same /api/auth/login using unique seller ID -> role is seller
+    seller_login = client.post(
+        "/api/auth/login",
+        json={"identifier": "pathroze-seller", "password": "Pathroze@2026"},
+    )
+    assert seller_login.status_code == 200
+    assert seller_login.json()["role"] == "seller"
+    assert seller_login.json()["account_id"] == "pathroze-seller"
+    seller_headers = {"Authorization": f"Bearer {seller_login.json()['token']}"}
+    assert client.get("/api/admin/overview", headers=seller_headers).status_code == 200

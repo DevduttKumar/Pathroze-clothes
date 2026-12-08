@@ -1,20 +1,22 @@
 const API_BASE = "/api";
-const SELLER_TOKEN_KEY = "pathroze_seller_token";
+const AUTH_TOKEN_KEY = "pathroze_auth_token";
+const LEGACY_SELLER_TOKEN_KEY = "pathroze_seller_token";
 
-export function getSellerToken() {
+export function getAuthToken() {
   try {
-    return localStorage.getItem(SELLER_TOKEN_KEY) || "";
+    return localStorage.getItem(AUTH_TOKEN_KEY) || localStorage.getItem(LEGACY_SELLER_TOKEN_KEY) || "";
   } catch {
     return "";
   }
 }
 
-export function setSellerToken(token) {
+export function setAuthToken(token) {
   try {
+    localStorage.removeItem(LEGACY_SELLER_TOKEN_KEY);
     if (token) {
-      localStorage.setItem(SELLER_TOKEN_KEY, token);
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
     } else {
-      localStorage.removeItem(SELLER_TOKEN_KEY);
+      localStorage.removeItem(AUTH_TOKEN_KEY);
     }
   } catch {
     // Ignore storage errors
@@ -28,7 +30,7 @@ async function request(path, options = {}, { auth = false } = {}) {
   };
 
   if (auth) {
-    const token = getSellerToken();
+    const token = getAuthToken();
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
@@ -104,40 +106,39 @@ export function subscribeNewsletter(email) {
   });
 }
 
-// Seller Auth APIs
-export async function sellerLogin(sellerId, password) {
-  const data = await request("/seller/login", {
+// Unified Account Auth APIs (role determined by unique ID on backend)
+export async function authLogin(identifier, password) {
+  const data = await request("/auth/login", {
     method: "POST",
-    body: JSON.stringify({ seller_id: sellerId, password }),
+    body: JSON.stringify({ identifier, password }),
   });
-  setSellerToken(data.token);
+  setAuthToken(data.token);
   return data;
 }
 
-export function fetchSellerMe() {
-  return request("/seller/me", {}, { auth: true });
+export async function authRegisterCustomer(payload) {
+  const data = await request("/auth/register", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  setAuthToken(data.token);
+  return data;
 }
 
-export async function sellerLogout() {
+export function fetchAuthMe() {
+  return request("/auth/me", {}, { auth: true });
+}
+
+export async function authLogout() {
   try {
-    await request("/seller/logout", { method: "POST" }, { auth: true });
+    await request("/auth/logout", { method: "POST" }, { auth: true });
   } finally {
-    setSellerToken("");
+    setAuthToken("");
   }
 }
 
-export function sellerChangePassword(currentPassword, newPassword) {
-  return request(
-    "/seller/change-password",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        current_password: currentPassword,
-        new_password: newPassword,
-      }),
-    },
-    { auth: true }
-  );
+export function fetchCustomerOrders() {
+  return request("/customer/orders", {}, { auth: true });
 }
 
 // Protected Seller Admin APIs
@@ -145,7 +146,7 @@ export async function uploadShirtImage(file) {
   const formData = new FormData();
   formData.append("file", file);
 
-  const token = getSellerToken();
+  const token = getAuthToken();
   const response = await fetch(`${API_BASE}/admin/upload-image`, {
     method: "POST",
     headers: token ? { Authorization: `Bearer ${token}` } : {},

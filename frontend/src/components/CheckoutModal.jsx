@@ -1,11 +1,11 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { X, CheckCircle2 } from "lucide-react";
 import { formatPrice, placeOrder } from "../api";
 
 const FREE_SHIPPING_PAISE = 400000; // ₹4,000
 const STANDARD_SHIPPING_PAISE = 19900; // ₹199
 
-export default function CheckoutModal({ isOpen, items, onClose, onOrderComplete }) {
+export default function CheckoutModal({ isOpen, items, currentUser, onClose, onOrderComplete }) {
   const [form, setForm] = useState({
     customer_name: "",
     customer_email: "",
@@ -17,6 +17,15 @@ export default function CheckoutModal({ isOpen, items, onClose, onOrderComplete 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [confirmedOrder, setConfirmedOrder] = useState(null);
+
+  useEffect(() => {
+    if (!isOpen || !currentUser || currentUser.role !== "customer") return;
+    setForm((prev) => ({
+      ...prev,
+      customer_name: prev.customer_name || currentUser.display_name || "",
+      customer_email: prev.customer_email || currentUser.email || "",
+    }));
+  }, [isOpen, currentUser]);
 
   if (!isOpen) return null;
 

@@ -1,95 +1,232 @@
-import React, { useState } from "react";
-import { ShoppingBag, Search, Menu, X, Store } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Heart, Menu, Search, ShoppingBag, Store, User, X } from "lucide-react";
 
-export default function Navbar({ bagCount, isSeller, onOpenBag, onOpenOrderLookup, onOpenAdmin }) {
+const NAV_ITEMS = [
+  { label: "ALL SHIRTS", type: "category", value: "All" },
+  { label: "DRESS", type: "category", value: "Dress" },
+  { label: "LINEN", type: "category", value: "Linen" },
+  { label: "OXFORD", type: "category", value: "Oxford" },
+  { label: "OVERSHIRT", type: "category", value: "Overshirt" },
+  { label: "DISCOVER", type: "anchor", value: "craft" },
+];
+
+export default function Navbar({
+  bagCount,
+  wishlistCount,
+  authUser,
+  searchQuery,
+  onSelectCategory,
+  onSearchChange,
+  onOpenBag,
+  onOpenWishlist,
+  onOpenAccount,
+}) {
+  const isSeller = authUser?.role === "seller";
+  const [scrolled, setScrolled] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
 
-  const handleTrackOrder = () => {
+  useEffect(() => {
+    const onScroll = () => {
+      setScrolled(window.scrollY > 36);
+    };
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  const isSolid = scrolled || hovered || searchOpen || mobileMenuOpen;
+
+  const handleNavClick = (item) => {
     setMobileMenuOpen(false);
-    onOpenOrderLookup();
+    setSearchOpen(false);
+    if (item.type === "category") {
+      onSelectCategory(item.value);
+      document.getElementById("collection")?.scrollIntoView({ behavior: "smooth" });
+    } else if (item.type === "anchor") {
+      document.getElementById(item.value)?.scrollIntoView({ behavior: "smooth" });
+    }
   };
 
-  const handleOpenAdmin = () => {
-    setMobileMenuOpen(false);
-    onOpenAdmin();
+  const handleSearchSubmit = (e) => {
+    e.preventDefault();
+    setSearchOpen(false);
+    document.getElementById("collection")?.scrollIntoView({ behavior: "smooth" });
   };
 
   return (
-    <header className="site-header">
-      <div className="announcement-bar">
-        Pathroze Clothes India · Exclusively Shirts · Free Pan-India Shipping Over ₹4,000
-      </div>
+    <header
+      className={`site-header ${isSolid ? "solid" : "transparent"}`}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
       <div className="container header-inner">
         <div className="header-left">
           <button
             type="button"
             className="mobile-menu-btn"
-            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            onClick={() => {
+              setMobileMenuOpen((prev) => !prev);
+              setSearchOpen(false);
+            }}
             aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
             aria-expanded={mobileMenuOpen}
           >
-            {mobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
+            {mobileMenuOpen ? <X size={19} /> : <Menu size={19} />}
           </button>
 
-          <a href="#top" className="brand-mark" onClick={() => setMobileMenuOpen(false)}>
-            <span className="brand-title">PATHROZE</span>
-            <span className="brand-sub">India · Shirt Atelier</span>
+          <a
+            href="#top"
+            className="brand-mark"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setSearchOpen(false);
+            }}
+          >
+            <span className="brand-wordmark">PATHROZE</span>
           </a>
+
+          <nav className="nav-links" aria-label="Primary Navigation">
+            {NAV_ITEMS.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                className="nav-link"
+                onClick={() => handleNavClick(item)}
+              >
+                {item.label}
+              </button>
+            ))}
+
+            {isSeller && (
+              <button
+                type="button"
+                className="nav-link nav-seller-link"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenAccount();
+                }}
+              >
+                SELLER STUDIO
+              </button>
+            )}
+          </nav>
         </div>
 
-        <nav className="nav-links" aria-label="Primary Navigation">
-          <a href="#collection" className="nav-link">
-            Shirts
-          </a>
-          <a href="#craft" className="nav-link">
-            Craft &amp; Fabrics
-          </a>
-          <button type="button" className="nav-link" onClick={onOpenOrderLookup}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <Search size={13} />
-              Track Order
-            </span>
+        <div className="header-actions">
+          <button
+            type="button"
+            className="header-icon-btn"
+            onClick={() => {
+              setSearchOpen((prev) => !prev);
+              setMobileMenuOpen(false);
+            }}
+            aria-label="Search shirts"
+            aria-expanded={searchOpen}
+          >
+            <Search size={18} strokeWidth={1.6} />
           </button>
-          {isSeller && (
-            <button type="button" className="nav-link nav-admin-pill" onClick={onOpenAdmin}>
-              <Store size={13} />
-              <span>Seller Studio</span>
-            </button>
-          )}
-        </nav>
 
-        <button type="button" className="bag-button" onClick={onOpenBag} aria-label="Open Shopping Bag">
-          <ShoppingBag size={16} />
-          <span className="bag-label">Bag</span>
-          <span className="bag-count">{bagCount}</span>
-        </button>
+          <button
+            type="button"
+            className="header-icon-btn"
+            onClick={onOpenAccount}
+            aria-label={
+              authUser
+                ? isSeller
+                  ? "Open Seller Studio"
+                  : "Open My Account"
+                : "Sign in or create account"
+            }
+            title={
+              authUser
+                ? isSeller
+                  ? "Seller Studio"
+                  : `${authUser.display_name} (${authUser.account_id})`
+                : "Sign In"
+            }
+          >
+            <User size={18} strokeWidth={1.6} />
+            {authUser && <span className="header-dot" aria-hidden="true" />}
+          </button>
+
+          <button
+            type="button"
+            className="header-icon-btn"
+            onClick={onOpenWishlist}
+            aria-label={`Saved shirts (${wishlistCount})`}
+            title="Wishlist"
+          >
+            <Heart size={18} strokeWidth={1.6} />
+            {wishlistCount > 0 && <span className="header-count-sup">{wishlistCount}</span>}
+          </button>
+
+          <button
+            type="button"
+            className="header-icon-btn"
+            onClick={onOpenBag}
+            aria-label={`Shopping bag (${bagCount} items)`}
+            title="Shopping Bag"
+          >
+            <ShoppingBag size={18} strokeWidth={1.6} />
+            {bagCount > 0 && <span className="header-count-sup">{bagCount}</span>}
+          </button>
+        </div>
       </div>
+
+      {searchOpen && (
+        <div className="header-search-bar">
+          <form className="container header-search-form" onSubmit={handleSearchSubmit}>
+            <Search size={16} className="header-search-icon" />
+            <input
+              type="search"
+              autoFocus
+              className="header-search-input"
+              placeholder="Search Pathroze shirts by fabric, color, or fit..."
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+            />
+            <button type="submit" className="header-search-submit">
+              Search
+            </button>
+            <button
+              type="button"
+              className="header-icon-btn"
+              onClick={() => setSearchOpen(false)}
+              aria-label="Close search"
+            >
+              <X size={16} />
+            </button>
+          </form>
+        </div>
+      )}
 
       {mobileMenuOpen && (
         <nav className="mobile-nav-panel" aria-label="Mobile Navigation">
-          <a
-            href="#collection"
-            className="mobile-nav-link"
-            onClick={() => setMobileMenuOpen(false)}
-          >
-            <span>Shirt Collection</span>
-            <span className="mobile-nav-hint">Shop All</span>
-          </a>
-          <a
-            href="#craft"
-            className="mobile-nav-link"
-            onClick={() => setMobileMenuOpen(false)}
-          >
-            <span>Craft &amp; Fabrics</span>
-            <span className="mobile-nav-hint">Atelier</span>
-          </a>
-          <button type="button" className="mobile-nav-link" onClick={handleTrackOrder}>
-            <span>Track Existing Order</span>
-            <Search size={15} />
-          </button>
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              className="mobile-nav-link"
+              onClick={() => handleNavClick(item)}
+            >
+              <span>{item.label}</span>
+              <span className="mobile-nav-hint">
+                {item.type === "category" ? "Collection" : "Atelier"}
+              </span>
+            </button>
+          ))}
           {isSeller && (
-            <button type="button" className="mobile-nav-link" onClick={handleOpenAdmin}>
-              <span>Seller Studio (Upload Shirts)</span>
+            <button
+              type="button"
+              className="mobile-nav-link"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onOpenAccount();
+              }}
+            >
+              <span>SELLER STUDIO</span>
               <Store size={15} />
             </button>
           )}

@@ -1,8 +1,14 @@
 import React, { useMemo, useState } from "react";
-import { Plus, Eye } from "lucide-react";
+import { Eye, Heart, Plus } from "lucide-react";
 import { formatPrice } from "../api";
 
-export default function ShirtCard({ shirt, onInspect, onAddToBag }) {
+export default function ShirtCard({
+  shirt,
+  isWishlisted,
+  onToggleWishlist,
+  onInspect,
+  onAddToBag,
+}) {
   const firstInStock = useMemo(
     () => shirt.variants.find((v) => v.stock_qty > 0)?.size || shirt.variants[0]?.size || "M",
     [shirt]
@@ -22,6 +28,17 @@ export default function ShirtCard({ shirt, onInspect, onAddToBag }) {
       <div className="shirt-media" onClick={() => onInspect(shirt)}>
         <img src={shirt.image_url} alt={shirt.name} loading="lazy" />
         {shirt.badge && <span className="shirt-badge">{shirt.badge}</span>}
+        <button
+          type="button"
+          className={`card-heart-btn ${isWishlisted ? "active" : ""}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleWishlist?.(shirt.id);
+          }}
+          aria-label={isWishlisted ? `Remove ${shirt.name} from wishlist` : `Save ${shirt.name} to wishlist`}
+        >
+          <Heart size={15} fill={isWishlisted ? "currentColor" : "none"} />
+        </button>
       </div>
 
       <div className="shirt-body">

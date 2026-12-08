@@ -220,3 +220,58 @@ class SellerSessionOut(BaseModel):
 class SellerPasswordChangeIn(BaseModel):
     current_password: str = Field(..., min_length=4, max_length=128)
     new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class UnifiedLoginIn(BaseModel):
+    identifier: str = Field(..., min_length=2, max_length=160)
+    password: str = Field(..., min_length=4, max_length=128)
+
+    @field_validator("identifier")
+    @classmethod
+    def clean_identifier(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not cleaned:
+            raise ValueError("Please enter your ID or email.")
+        return cleaned
+
+
+class CustomerRegisterIn(BaseModel):
+    customer_id: str = Field(..., min_length=3, max_length=60)
+    full_name: str = Field(..., min_length=2, max_length=140)
+    email: str = Field(..., min_length=5, max_length=160)
+    password: str = Field(..., min_length=6, max_length=128)
+
+    @field_validator("customer_id")
+    @classmethod
+    def clean_customer_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not re.match(r"^[a-z0-9._-]+$", cleaned):
+            raise ValueError("Customer ID can use letters, numbers, dots, dashes, or underscores.")
+        return cleaned
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_full_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Please enter your full name.")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def validate_customer_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not EMAIL_REGEX.match(cleaned):
+            raise ValueError("Please enter a valid email address.")
+        return cleaned
+
+
+class AuthAccountOut(BaseModel):
+    role: Literal["seller", "customer"]
+    account_id: str
+    display_name: str
+    email: Optional[str] = None
+
+
+class AuthSessionOut(AuthAccountOut):
+    token: str

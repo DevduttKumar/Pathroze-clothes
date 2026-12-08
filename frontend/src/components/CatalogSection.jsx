@@ -6,6 +6,8 @@ export default function CatalogSection({
   shirts,
   filtersMeta,
   activeFilters,
+  wishlistIds,
+  onToggleWishlist,
   onChangeFilter,
   loading,
   error,
@@ -166,6 +168,8 @@ export default function CatalogSection({
               <ShirtCard
                 key={shirt.id}
                 shirt={shirt}
+                isWishlisted={wishlistIds?.includes(shirt.id)}
+                onToggleWishlist={onToggleWishlist}
                 onInspect={onInspectShirt}
                 onAddToBag={onAddToBag}
               />
